@@ -17,3 +17,4 @@ numpy>=1.26.0
 # Stock data APIs
 yfinance>=0.2.36
 tradingview-scraper==0.4.20
+websocket-client>=1.6.0   # TradingView income-statement lines (WACC)

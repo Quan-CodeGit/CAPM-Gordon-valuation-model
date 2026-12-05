@@ -620,6 +620,81 @@ def _build_statistics(data):
     stats['fundamentalCurrency'] = data.get('fundamental_currency_code') or 'USD'
     return stats
 
+# Income-statement lines (TradingView Financials > Income statement). The scanner
+# endpoint does not serve these, so they are read over TradingView's quote websocket,
+# the same feed the Financials page uses. Values arrive in the stock's local
+# currency ('currency_fund'); expenses are negative.
+TV_INCOME_FIELDS = [
+    'ebit_ttm', 'ebit_fy',
+    'non_oper_interest_exp_ttm', 'non_oper_interest_exp_fy',   # Interest expense, net of interest capitalized
+    'pretax_income_ttm', 'pretax_income_fy',
+    'income_tax_ttm', 'income_tax_fy',
+    'currency_fund',
+]
+
+def _tv_ws_fields(tv_symbol, fields, timeout=8):
+    """Read quote fields for one symbol from TradingView's websocket. {} on failure."""
+    import re, ssl, websocket
+    def frame(m, p):
+        s = json.dumps({'m': m, 'p': p})
+        return f'~m~{len(s)}~m~{s}'
+    sslopt = {} if os.environ.get('TV_WS_VERIFY', '1') == '1' else {'cert_reqs': ssl.CERT_NONE}
+    got = {}
+    ws = websocket.create_connection('wss://data.tradingview.com/socket.io/websocket?from=symbols',
+                                     header=['Origin: https://www.tradingview.com'], timeout=timeout, sslopt=sslopt)
+    try:
+        ws.send(frame('set_auth_token', ['unauthorized_user_token']))
+        ws.send(frame('quote_create_session', ['qs_inc']))
+        ws.send(frame('quote_set_fields', ['qs_inc'] + list(fields)))
+        ws.send(frame('quote_add_symbols', ['qs_inc', tv_symbol]))
+        end = time.time() + timeout
+        while time.time() < end:
+            raw = ws.recv()
+            for part in re.split(r'~m~\d+~m~', raw):
+                if part.startswith('~h~'):                       # heartbeat: echo back
+                    ws.send(f'~m~{len(part)}~m~{part}')
+                elif '"qsd"' in part:
+                    got.update((json.loads(part)['p'][1].get('v') or {}))
+                elif 'quote_completed' in part:
+                    end = 0
+    finally:
+        ws.close()
+    return {k: got.get(k) for k in fields}
+
+def get_tv_income_statement(tv_symbol):
+    """EBIT, interest expense, pre-tax income and income tax for the WACC.
+
+    Each item: TTM if TradingView has it, else latest fiscal year; None if neither.
+    Amounts are positive, in the local currency named by 'currency'.
+    """
+    cache_key = f"INC_{tv_symbol}_{int(time.time() / 3600)}"
+    if cache_key in _cache:
+        return _cache[cache_key]
+    try:
+        raw = _tv_ws_fields(tv_symbol, TV_INCOME_FIELDS)
+    except Exception as e:
+        print(f"[TV income] {tv_symbol} unavailable: {e}")
+        return None
+
+    def pick(base, absolute):
+        for period in ('ttm', 'fy'):
+            val = raw.get(f'{base}_{period}')
+            if isinstance(val, (int, float)):
+                return {'value': abs(val) if absolute else val, 'period': period.upper(), 'field': f'{base}_{period}'}
+        return None
+
+    out = {
+        'currency':        raw.get('currency_fund'),
+        'symbol':          tv_symbol,
+        'ebit':            pick('ebit', False),
+        'interestExpense': pick('non_oper_interest_exp', True),
+        'pretaxIncome':    pick('pretax_income', False),
+        'incomeTax':       pick('income_tax', True),
+    }
+    _cache[cache_key] = out
+    print(f"[TV income] {tv_symbol}: {out}")
+    return out
+
 def get_tradingview_data(ticker, is_vn_stock=False, is_au_stock=False):
     """Fetch stock data from TradingView"""
     try:
@@ -749,6 +824,7 @@ def get_tradingview_data(ticker, is_vn_stock=False, is_au_stock=False):
             'tvSector': tv_sector,
             'tvIndustry': tv_industry,
             'statistics': _build_statistics(data),
+            'incomeStatement': get_tv_income_statement(tv_symbol),
         }
     except Exception as e:
         print(f"TradingView error for {ticker}: {e}")
@@ -1338,6 +1414,7 @@ def get_valuation(ticker):
             'tvIndustry': raw_tv_industry,
             'statistics': tv_data.get('statistics') if tv_data else None,
             'fxUsdToLocal': get_fx_usd_to(currency) if tv_data and tv_data.get('statistics') else None,
+            'incomeStatement': tv_data.get('incomeStatement') if tv_data else None,
             # WACC kd spreads: VN = emerging market (ICE EM OAS, live); US/AU use Damodaran (frontend)
             'emSpreads': get_em_spreads() if is_vn_stock else None,
             'growthSource': industry_growth_info.get('source', 'Historical dividends') if industry_growth_info else 'Historical dividends',

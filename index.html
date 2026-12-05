@@ -1126,11 +1126,28 @@ window.onerror = function(msg, src, line, col, err) {
         const toU   = usd => (waccOk(usd) && fx !== null) ? usd * fx / scale : null;   // USD -> local units
 
         // ---- derived pre-fills (every one is shown, labelled and editable) ----
+        // Income statement lines (TradingView Financials > Income statement), local currency.
+        const inc  = result.incomeStatement || {};
+        const incU = item => {
+            if (!item || !waccOk(item.value)) return null;
+            if (inc.currency === cur)   return item.value / scale;
+            if (inc.currency === 'USD') return toU(item.value);
+            return null;                                   // unexpected currency: don't guess a conversion
+        };
+        const incTxt = (item, label) => item && incU(item) !== null
+            ? `= TV income statement: ${label} (${item.period}) ${nm(incU(item), 3)} ${unit}`
+            : null;
+        const fbEbit   = toU(st.ebit);
+        const fbInt    = (waccOk(st.ebit) && waccOk(st.interestCoverage) && st.interestCoverage > 0) ? toU(st.ebit / st.interestCoverage) : null;
+        const fbPretax = (waccOk(st.preTaxMargin) && waccOk(st.revenue)) ? toU(st.preTaxMargin / 100 * st.revenue) : null;
+        const fbTax    = (fbPretax !== null && toU(st.netIncome) !== null) ? fbPretax - toU(st.netIncome) : null;
         const dFace   = toU(st.totalDebt);
-        const dEbit   = toU(st.ebit);
-        const dInt    = (waccOk(st.ebit) && waccOk(st.interestCoverage) && st.interestCoverage > 0) ? toU(st.ebit / st.interestCoverage) : null;
-        const dPretax = (waccOk(st.preTaxMargin) && waccOk(st.revenue)) ? toU(st.preTaxMargin / 100 * st.revenue) : null;
-        const dTax    = (dPretax !== null && toU(st.netIncome) !== null) ? dPretax - toU(st.netIncome) : null;
+        const dEbit   = incU(inc.ebit) ?? fbEbit;
+        const dInt    = incU(inc.interestExpense) ?? fbInt;
+        // Tax pair must come from one source so t = tax / pre-tax is consistent.
+        const incTaxOk = incU(inc.pretaxIncome) !== null && incU(inc.incomeTax) !== null;
+        const dPretax = incTaxOk ? incU(inc.pretaxIncome) : fbPretax;
+        const dTax    = incTaxOk ? incU(inc.incomeTax)    : fbTax;
         // E: TradingView market cap (USD -> local units), checked against price x shares
         const eq = waccPickEquity(toU(st.marketCap), result.currentPrice,
                                   waccOk(st.sharesOutstanding) ? st.sharesOutstanding / scale : null);
@@ -1359,7 +1376,9 @@ window.onerror = function(msg, src, line, col, err) {
                         {panel('Debt as one coupon bond', <>
                             {field('face',   'Face value = book debt', unit, `= TV total debt (mrq) ${usdTxt(st.totalDebt)}${fxTxt}`)}
                             {field('coupon', 'Coupon = total interest expense', unit + ' / yr',
-                                waccOk(st.interestCoverage) ? `= EBIT / TV interest coverage ${st.interestCoverage.toFixed(2)}x. Overwrite with annual-report interest expense if available.` : 'TradingView has no interest coverage for this stock: enter interest expense from the annual report.')}
+                                incTxt(inc.interestExpense, 'Interest expense, net of interest capitalized')
+                                || (fbInt !== null ? `TV income statement has no interest expense; = EBIT / TV interest coverage ${st.interestCoverage.toFixed(2)}x.`
+                                : 'TradingView has no interest expense or interest coverage for this stock: enter it from the annual report.'))}
                             <div style={{fontSize:'0.74rem',color:'var(--text-secondary)',margin:'4px 0 6px',display:'flex',justifyContent:'space-between'}}>
                                 <span>Maturity table (annual report)</span>
                                 {n === null ? <span className="wacc-tag missing">MISSING: enter tranches</span> : <span className="wacc-tag user">n = {n.toFixed(3)} yrs</span>}
@@ -1394,7 +1413,9 @@ window.onerror = function(msg, src, line, col, err) {
                                 Using: {kdKey ? WACC_KD_METHODS[kdKey] : 'none'}: {pc(kd, 3)}
                                 {kdMethod !== 'auto' && kd === null && <span style={{color:'var(--gold)'}}> (this method has no data yet)</span>}
                             </div>
-                            {field('ebit', 'EBIT (for interest coverage)', unit + ' / yr', `= TV EBIT (ttm) ${usdTxt(st.ebit)}${fxTxt}`)}
+                            {field('ebit', 'EBIT (for interest coverage)', unit + ' / yr',
+                                incTxt(inc.ebit, 'EBIT') || (fbEbit !== null ? `= TV EBIT (ttm) ${usdTxt(st.ebit)}${fxTxt}` : 'Not available from TradingView: enter from the annual report.'))}
+                            <div style={{...sub,marginTop:'-6px',marginBottom:'6px'}}>kd = rf {pc(rf)} (model's TradingView 10Y yield) + spread for the rating</div>
                             <div style={{...sub,marginTop:'-6px',marginBottom:'11px'}}>
                                 Coverage = EBIT / interest = {waccOk(coverage) ? coverage.toFixed(2) + 'x' : MISS}{synth ? `, synthetic rating ${synth.rating}, spread ${synthSpreadTxt}` : ''}
                                 {synth && synth.bucket ? ` (ICE EM ${synth.bucket})` : ''}
@@ -1416,8 +1437,11 @@ window.onerror = function(msg, src, line, col, err) {
 
                         {panel('Tax rate: t = income tax / pre-tax income', <>
                             {field('pretax', 'Pre-tax income', unit + ' / yr',
-                                waccOk(st.preTaxMargin) ? `= TV pre-tax margin ${st.preTaxMargin.toFixed(2)}% x revenue (ttm) ${usdTxt(st.revenue)}${fxTxt}` : 'Not available from TradingView: enter from the annual report.')}
-                            {field('tax', 'Income tax expense', unit + ' / yr', '= pre-tax income - net income (ttm). Overstated if net income is after minority interests: check the annual report.')}
+                                incTaxOk ? incTxt(inc.pretaxIncome, 'Pretax income')
+                                : waccOk(st.preTaxMargin) ? `= TV pre-tax margin ${st.preTaxMargin.toFixed(2)}% x revenue (ttm) ${usdTxt(st.revenue)}${fxTxt}` : 'Not available from TradingView: enter from the annual report.')}
+                            {field('tax', 'Income tax expense', unit + ' / yr',
+                                incTaxOk ? incTxt(inc.incomeTax, 'Income tax')
+                                : '= pre-tax income - net income (ttm). Overstated if net income is after minority interests: check the annual report.')}
                             <div style={sub}>t = {pc(t)}</div>
                             <div style={{...sub,marginTop:'8px',color:'var(--text-secondary)'}}>
                                 Note: your course defines t two ways (effective company rate vs the marginal rate of an unlevered firm). Per your instruction this uses the effective rate.
@@ -1551,8 +1575,8 @@ window.onerror = function(msg, src, line, col, err) {
                         <li>D and E are market values. All debt is treated as one coupon bond (face = book debt, coupon = total interest expense, n = face-weighted average maturity) discounted at the current pre-tax kd.</li>
                         <li>Book debt = TradingView total debt (most recent quarter); EBIT, revenue, pre-tax margin and net income are trailing twelve months, so balance-sheet and income figures cover slightly different dates.</li>
                         <li>TradingView reports fundamentals in USD{cur === 'USD' ? '.' : <>; converted at USD/{cur} {fx !== null ? nm(fx, 4) : '[unavailable]'} (TradingView FX_IDC spot).</>}</li>
-                        <li>Interest expense is not published by TradingView; pre-filled as EBIT / interest coverage. Replace it with the annual-report figure when available.</li>
-                        <li>t = effective tax rate = income tax / pre-tax income (your choice). Pre-tax income = pre-tax margin x revenue; income tax = pre-tax income - net income, which overstates tax when net income is after minority interests.</li>
+                        <li>EBIT, interest expense (net of interest capitalized), pre-tax income and income tax come from TradingView's income statement in {inc.currency || 'local currency'}: trailing twelve months, or the latest fiscal year when TTM is blank (the hint by each field shows which). Interest expense falls back to EBIT / TV interest coverage, and the tax pair to pre-tax margin x revenue and pre-tax - net income, only when the income statement has no figure.</li>
+                        <li>t = effective tax rate = income tax / pre-tax income (your choice).</li>
                         <li>kd default: c. synthetic rating from interest coverage, for consistency across firms. a. bond YTM (overstates expected return on risky debt), b. actual rating and d. latest loan rate are optional overrides. For b and c, kd = rf + default spread with no country spread added; rf is the model's local 10-year government bond yield.</li>
                         <li>Rating table: coverage cut-offs from Damodaran (large non-financial firms, Jan 2026), approximate match on the lower bound; financial firms need different cut-offs.
                             {isEM
