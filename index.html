@@ -1040,6 +1040,24 @@ window.onerror = function(msg, src, line, col, err) {
         { from: 6.50,    rating: 'Aa2/AA',   spread: 0.55 },
         { from: 8.50,    rating: 'Aaa/AAA',  spread: 0.40 },
     ];
+    // Same page, right-hand table: financial service firms (long-term interest coverage).
+    const WACC_RATING_TABLE_FIN = [
+        { from: -100000, rating: 'D2/D',     spread: 19.00 },
+        { from: 0.05,    rating: 'C2/C',     spread: 16.00 },
+        { from: 0.10,    rating: 'Ca2/CC',   spread: 12.61 },
+        { from: 0.20,    rating: 'Caa/CCC',  spread: 8.85 },
+        { from: 0.30,    rating: 'B3/B-',    spread: 5.09 },
+        { from: 0.40,    rating: 'B2/B',     spread: 3.21 },
+        { from: 0.50,    rating: 'B1/B+',    spread: 2.75 },
+        { from: 0.60,    rating: 'Ba2/BB',   spread: 1.84 },
+        { from: 0.75,    rating: 'Ba1/BB+',  spread: 1.38 },
+        { from: 0.90,    rating: 'Baa2/BBB', spread: 1.11 },
+        { from: 1.20,    rating: 'A3/A-',    spread: 0.89 },
+        { from: 1.50,    rating: 'A2/A',     spread: 0.78 },
+        { from: 2.00,    rating: 'A1/A+',    spread: 0.70 },
+        { from: 2.50,    rating: 'Aa2/AA',   spread: 0.55 },
+        { from: 3.00,    rating: 'Aaa/AAA',  spread: 0.40 },
+    ];
 
     const waccOk = x => typeof x === 'number' && Number.isFinite(x);
 
@@ -1165,19 +1183,17 @@ window.onerror = function(msg, src, line, col, err) {
         const [keMethod, setKeMethod] = React.useState('capm');
         const [kdMethod, setKdMethod] = React.useState('c');   // interest coverage is the house default
         const [mat, setMat]           = React.useState([{ face: '', years: '' }]);
-        // Spread table by market: VN = emerging market (ICE EM OAS, live from FRED);
-        // US and AU/NZ = Damodaran Jan 2026 (RBA A/BBB spreads cross-check within ~0.2pt).
+        // Rating and spread: Damodaran ratings.html (Jan 2026) for every market.
+        // Financial firms use the page's right-hand table (different coverage cut-offs).
+        const isFinancial = /financ|bank/i.test((result.tvSector || '') + ' ' + (result.tvIndustry || ''));
+        const baseTable = isFinancial ? WACC_RATING_TABLE_FIN : WACC_RATING_TABLE;
+        const tableLabel = `Damodaran, ${isFinancial ? 'financial service firms' : 'large non-financial firms'}, Jan 2026`;
+        // VN only: ICE BofA EM corporate spread for the same rating, shown for comparison (not used in kd).
         const isEM      = cur === 'VND';
-        const em        = result.emSpreads || null;
-        const baseTable = isEM ? waccEmTable(WACC_RATING_TABLE, em) : WACC_RATING_TABLE;
-        const emDates   = isEM && em ? [...new Set(Object.values(em).filter(Boolean).map(b => b.date))].join(', ') : '';
-        const emDown    = isEM && (!em || Object.values(em).some(b => !b));
-        const tableLabel = isEM
-            ? `Emerging markets: ICE BofA EM Corporate Plus OAS by rating (FRED${emDates ? ', as of ' + emDates : ''}); CCC and below: Damodaran Jan 2026`
-            : 'Damodaran, large non-financial firms, Jan 2026 (US and AU/NZ)';
+        const em        = isEM ? (result.emSpreads || null) : null;
         const tableStrings = () => baseTable.map(r => ({ from: String(r.from), rating: r.rating, spread: waccOk(r.spread) ? String(r.spread) : '' }));
         const [table, setTable]       = React.useState(tableStrings);
-        const [showTable, setShowTable] = React.useState(false);
+        const [showTable, setShowTable] = React.useState(true);
         const set = k => e => { const val = e.target.value; setV(s => ({ ...s, [k]: val })); };
 
         // ---- parse ----
@@ -1202,6 +1218,15 @@ window.onerror = function(msg, src, line, col, err) {
         const coverage  = (x.ebit !== null && x.coupon !== null && x.coupon > 0) ? x.ebit / x.coupon : null;
         const synth     = waccLookupRating(coverage, bandTable);
         const synthSpreadTxt = synth ? (waccOk(synth.spread) ? `${synth.spread.toFixed(2)}%` : 'spread missing') : '';
+        // Damodaran's band for the matched row: from <= coverage < next row's "from".
+        const bandsSorted = bandTable.slice().sort((a, b) => a.from - b.from);
+        const synthNext   = synth ? bandsSorted.find(r => r.from > synth.from) : null;
+        const synthBandTxt = synth
+            ? `${synth.from <= -1000 ? '-inf' : synth.from} <= coverage < ${synthNext ? synthNext.from : '+inf'}`
+            : '';
+        // VN comparison only: ICE EM bucket spread for the same rating (FRED; may be unavailable).
+        const emBucket = synth ? WACC_EM_BUCKET[synth.rating] : null;
+        const emRef    = isEM && emBucket && em && em[emBucket] && waccOk(em[emBucket].spread) ? em[emBucket] : null;
         const ratingRow = validTable.find(r => r.rating === v.rating) || null;
         const cand = {
             a: x.bondYield !== null ? { kd: x.bondYield / 100 } : null,
@@ -1265,8 +1290,6 @@ window.onerror = function(msg, src, line, col, err) {
             return r ? r.wacc : null;
         };
 
-        const isFinancial = /financ|bank/i.test((result.tvSector || '') + ' ' + (result.tvIndustry || ''));
-
         // ---- audit chain ----
         const chain = [
             ['E', eq.source === 'calc' ? 'Price x shares outstanding (TV market cap rejected)' : 'TradingView market cap',
@@ -1303,7 +1326,7 @@ window.onerror = function(msg, src, line, col, err) {
             E === null && 'market value of equity (no TradingView market cap and no price x shares)',
             n === null && 'debt maturity table (face value + years to maturity per tranche)',
             kd === null && (kdKey === 'c' && synth && !waccOk(synth.spread)
-                ? `spread for ${synth.rating}${synth.bucket ? ` (ICE EM ${synth.bucket}, FRED unavailable)` : ''}`
+                ? `spread for ${synth.rating} (blank in the rating table)`
                 : kdMethod === 'auto' ? 'cost of debt: no method a-d has data' : `cost of debt for method ${kdMethod}`),
             x.face === null && 'face value of debt',
             x.coupon === null && 'interest expense (coupon)',
@@ -1335,7 +1358,7 @@ window.onerror = function(msg, src, line, col, err) {
                     {isFinancial && (
                         <div className="warn-box" style={{marginBottom:'14px'}}>
                             <div style={{color:'var(--gold)',flexShrink:0}}><IconWarn/></div>
-                            <p style={{color:'var(--gold)',fontSize:'0.8rem',margin:0}}>This looks like a financial firm. The synthetic rating table is for non-financial firms, and for banks debt is operating capital, so WACC is generally not meaningful.</p>
+                            <p style={{color:'var(--gold)',fontSize:'0.8rem',margin:0}}>This looks like a financial firm, so Damodaran's financial-firm table is used (it expects long-term interest coverage). For banks debt is operating capital, so WACC is generally not meaningful.</p>
                         </div>
                     )}
 
@@ -1417,8 +1440,7 @@ window.onerror = function(msg, src, line, col, err) {
                                 incTxt(inc.ebit, 'EBIT') || (fbEbit !== null ? `= TV EBIT (ttm) ${usdTxt(st.ebit)}${fxTxt}` : 'Not available from TradingView: enter from the annual report.'))}
                             <div style={{...sub,marginTop:'-6px',marginBottom:'6px'}}>kd = rf {pc(rf)} (model's TradingView 10Y yield) + spread for the rating</div>
                             <div style={{...sub,marginTop:'-6px',marginBottom:'11px'}}>
-                                Coverage = EBIT / interest = {waccOk(coverage) ? coverage.toFixed(2) + 'x' : MISS}{synth ? `, synthetic rating ${synth.rating}, spread ${synthSpreadTxt}` : ''}
-                                {synth && synth.bucket ? ` (ICE EM ${synth.bucket})` : ''}
+                                Coverage = EBIT / interest = {waccOk(coverage) ? coverage.toFixed(2) + 'x' : MISS}{synth ? `, synthetic rating ${synth.rating}, spread ${synthSpreadTxt}` : ''} (Damodaran). Full working below.
                             </div>
                             {/* Override methods: inputs shown only when that method is selected */}
                             {(kdMethod === 'a' || kdMethod === 'auto') && field('bondYield', 'a. Bond yield to maturity', '%', 'YTM overstates the expected return on risky debt.')}
@@ -1449,34 +1471,84 @@ window.onerror = function(msg, src, line, col, err) {
                         </>)}
                     </div>
 
-                    {/* ── Rating table (editable) ── */}
+                    {/* ── Cost of debt working: coverage -> Damodaran rating -> spread -> kd ── */}
+                    {(() => {
+                        const step = (no, label, formula, value, good) => (
+                            <tr key={no} style={{borderBottom:'1px solid rgba(255,255,255,0.05)'}}>
+                                <td style={{padding:'6px 8px',color:'var(--purple)',whiteSpace:'nowrap',verticalAlign:'top'}}>{no}</td>
+                                <td style={{padding:'6px 8px',color:'var(--text-secondary)',verticalAlign:'top'}}>{label}{formula && <div style={{color:'var(--text-dim)',marginTop:'2px'}}>{formula}</div>}</td>
+                                <td style={{padding:'6px 8px',textAlign:'right',whiteSpace:'nowrap',verticalAlign:'top',color: good ? 'var(--text-primary)' : 'var(--gold)'}}>{value}</td>
+                            </tr>
+                        );
+                        const ebitSrc = incU(inc.ebit) !== null ? `TradingView income statement, EBIT (${inc.ebit.period})` : 'TradingView EBIT (ttm), converted from USD';
+                        const intSrc  = incU(inc.interestExpense) !== null ? `TradingView income statement, Interest expense net of interest capitalized (${inc.interestExpense.period})`
+                                      : fbInt !== null ? 'EBIT / TradingView interest coverage (no income-statement figure)' : 'no TradingView figure';
+                        const userNote = k => v[k] !== init[k] ? ' (edited by you)' : '';
+                        const rfSrc = (result.sources && result.sources.riskFreeRate) || 'valuation model';
+                        return (
+                            <div style={{background:'rgba(94,173,255,0.04)',border:'1px solid rgba(94,173,255,0.2)',borderRadius:'11px',padding:'14px 16px',marginBottom:'16px'}}>
+                                <div style={{fontSize:'0.78rem',color:'var(--text-primary)',fontWeight:600,marginBottom:'2px'}}>Cost of debt working: interest coverage → Damodaran synthetic rating → spread → kd</div>
+                                <div style={{...sub,marginBottom:'8px'}}>Source: Damodaran, "Ratings, Interest Coverage Ratios and Default Spread", data as of January 2026 ({isFinancial ? 'financial service firms table' : 'large non-financial service firms table'}). pages.stern.nyu.edu/~adamodar/New_Home_Page/datafile/ratings.html</div>
+                                <div style={{overflowX:'auto'}}>
+                                    <table style={{width:'100%',borderCollapse:'collapse',fontSize:'0.72rem',fontFamily:'var(--mono)'}}>
+                                        <tbody>
+                                            {step('1', 'EBIT' + userNote('ebit'), ebitSrc, mu(x.ebit), x.ebit !== null)}
+                                            {step('2', 'Interest expense' + userNote('coupon'), intSrc, mu(x.coupon), x.coupon !== null)}
+                                            {step('3', 'Interest coverage = EBIT / interest expense',
+                                                <>{nm(x.ebit, 3)} / {nm(x.coupon, 3)}</>, waccOk(coverage) ? coverage.toFixed(2) + 'x' : MISS, waccOk(coverage))}
+                                            {step('4', 'Synthetic rating: find the band in the table below',
+                                                synth ? <>{coverage.toFixed(2)}x falls in {synthBandTxt}</> : 'needs coverage',
+                                                synth ? synth.rating : MISS, !!synth)}
+                                            {step('5', 'Default spread for that rating', synth ? `Damodaran spread for ${synth.rating}` : '',
+                                                synth && waccOk(synth.spread) ? synth.spread.toFixed(2) + '%' : MISS, !!(synth && waccOk(synth.spread)))}
+                                            {step('6', 'Risk-free rate rf' + userNote('rf'), `From the valuation model: ${rfSrc}`, pc(rf, 2), rf !== null)}
+                                            {step('7', 'Pre-tax cost of debt kd = rf + spread',
+                                                cand.c ? <>{pc(rf, 2)} + {cand.c.row.spread.toFixed(2)}%</> : 'needs steps 5 and 6',
+                                                cand.c ? <b style={{color:'var(--purple)'}}>{pc(cand.c.kd, 2)}</b> : MISS, !!cand.c)}
+                                        </tbody>
+                                    </table>
+                                </div>
+                                {kdKey && kdKey !== 'c' && cand.c && (
+                                    <div style={{...sub,marginTop:'6px',color:'var(--gold)'}}>Note: you selected method {kdKey}, so the WACC uses kd = {pc(kd, 3)}, not this working's {pc(cand.c.kd, 3)}.</div>
+                                )}
+                                {isEM && synth && (
+                                    <div style={{...sub,marginTop:'6px'}}>
+                                        For comparison only (not used): ICE BofA emerging-market corporate spread for {emBucket || synth.rating}
+                                        {emRef ? `: ${emRef.spread.toFixed(2)}% (FRED, ${emRef.date})` : emBucket ? ': unavailable (FRED blocks the server; set FRED_API_KEY to show it)' : ': no EM bucket for this rating'}.
+                                    </div>
+                                )}
+                            </div>
+                        );
+                    })()}
+
+                    {/* ── Rating table (Damodaran, editable) ── */}
                     <div style={{marginBottom:'16px'}}>
                         <button onClick={() => setShowTable(s => !s)}
                             style={{background:'none',border:'none',color:'var(--blue)',fontSize:'0.75rem',cursor:'pointer',padding:0}}>
-                            {showTable ? '▾' : '▸'} Synthetic rating table ({tableLabel}): editable
+                            {showTable ? '▾' : '▸'} Synthetic rating table ({tableLabel}): matched row highlighted, editable
                         </button>
-                        {emDown && (
-                            <div style={{...sub,color:'var(--gold)',marginTop:'6px'}}>
-                                Live EM spreads from FRED are unavailable for some buckets; those ratings show a blank spread and kd stays missing if the firm lands there. Fix: set a free FRED API key as FRED_API_KEY on the server, or type the spread into the table below.
-                            </div>
-                        )}
                         {showTable && (
                             <div style={{overflowX:'auto',marginTop:'8px'}}>
                                 <table style={{borderCollapse:'separate',borderSpacing:'3px',fontSize:'0.72rem',fontFamily:'var(--mono)'}}>
-                                    <thead><tr style={{color:'var(--text-dim)'}}><th style={{textAlign:'left'}}>Coverage from</th><th style={{textAlign:'left'}}>Rating</th><th style={{textAlign:'left'}}>Spread %</th>{isEM && <th style={{textAlign:'left'}}>Spread source</th>}</tr></thead>
+                                    <thead><tr style={{color:'var(--text-dim)'}}><th style={{textAlign:'left'}}>Coverage &gt;=</th><th style={{textAlign:'left'}}>and &lt;</th><th style={{textAlign:'left'}}>Rating</th><th style={{textAlign:'left'}}>Spread %</th></tr></thead>
                                     <tbody>
-                                        {table.map((r, i) => (
-                                            <tr key={i} style={synth && tableNum[i].rating === synth.rating && tableNum[i].from === synth.from ? {outline:'1.5px solid rgba(192,132,252,0.6)'} : undefined}>
-                                                {['from', 'rating', 'spread'].map(k => (
+                                        {table.map((r, i) => {
+                                            const hit = synth && tableNum[i].rating === synth.rating && tableNum[i].from === synth.from;
+                                            const nxt = bandsSorted.find(q => waccOk(tableNum[i].from) && q.from > tableNum[i].from);
+                                            return (
+                                            <tr key={i} style={hit ? {outline:'1.5px solid rgba(192,132,252,0.8)',background:'rgba(192,132,252,0.12)'} : undefined}>
+                                                <td><input className={'wacc-in' + (r.from === '' ? ' missing' : '')} style={{minWidth:'80px'}} value={r.from}
+                                                    onChange={e => { const val = e.target.value; setTable(tb => tb.map((q, j) => j === i ? { ...q, from: val } : q)); }}/></td>
+                                                <td style={{color:'var(--text-dim)',padding:'0 8px',whiteSpace:'nowrap'}}>{nxt ? nxt.from : '+inf'}</td>
+                                                {['rating', 'spread'].map(k => (
                                                     <td key={k}><input className={'wacc-in' + (r[k] === '' ? ' missing' : '')} style={{minWidth:'90px'}} value={r[k]}
                                                         placeholder={k === 'spread' ? 'missing' : ''}
                                                         onChange={e => { const val = e.target.value; setTable(tb => tb.map((q, j) => j === i ? { ...q, [k]: val } : q)); }}/></td>
                                                 ))}
-                                                {isEM && <td style={{color:'var(--text-dim)',whiteSpace:'nowrap',paddingLeft:'6px'}}>
-                                                    {baseTable[i] && baseTable[i].bucket ? `ICE EM ${baseTable[i].bucket}` : 'Damodaran'}
-                                                </td>}
+                                                {hit && <td style={{color:'var(--purple)',whiteSpace:'nowrap',paddingLeft:'6px'}}>← {coverage.toFixed(2)}x</td>}
                                             </tr>
-                                        ))}
+                                            );
+                                        })}
                                     </tbody>
                                 </table>
                                 <button onClick={() => setTable(tableStrings())}
@@ -1578,11 +1650,7 @@ window.onerror = function(msg, src, line, col, err) {
                         <li>EBIT, interest expense (net of interest capitalized), pre-tax income and income tax come from TradingView's income statement in {inc.currency || 'local currency'}: trailing twelve months, or the latest fiscal year when TTM is blank (the hint by each field shows which). Interest expense falls back to EBIT / TV interest coverage, and the tax pair to pre-tax margin x revenue and pre-tax - net income, only when the income statement has no figure.</li>
                         <li>t = effective tax rate = income tax / pre-tax income (your choice).</li>
                         <li>kd default: c. synthetic rating from interest coverage, for consistency across firms. a. bond YTM (overstates expected return on risky debt), b. actual rating and d. latest loan rate are optional overrides. For b and c, kd = rf + default spread with no country spread added; rf is the model's local 10-year government bond yield.</li>
-                        <li>Rating table: coverage cut-offs from Damodaran (large non-financial firms, Jan 2026), approximate match on the lower bound; financial firms need different cut-offs.
-                            {isEM
-                                ? ` Spreads (emerging market): ICE BofA EM Corporate Plus OAS by rating bucket, live from FRED${emDates ? ' as of ' + emDates : ''}: AAA to A- use AAA-A, BBB uses BBB, BB+/BB use BB, B+ to B- use B & lower; CCC and below keep Damodaran's spreads. These are USD spreads over US Treasuries, added to the local rf.`
-                                : ' Spreads: Damodaran Jan 2026, used for both US and AU/NZ (RBA A and BBB corporate spreads were within about 0.2 points of it in Oct 2026, and both sovereigns are top-rated).'}
-                        </li>
+                        <li>Rating and spread: Damodaran ratings.html, data as of January 2026, for all markets ({isFinancial ? 'financial service firms table, since TradingView classifies this firm as financial' : 'large non-financial service firms table'}). The rating is the band the coverage falls in (from &lt;= coverage &lt; next row's from). The spreads come from US-rated bonds and are added to the local rf, which already carries the country's sovereign risk, so no country spread is added.{isEM ? ' The ICE emerging-market spread is shown for comparison only.' : ''}</li>
                         <li>ke: {keMethod === 'gordon' ? 'Gordon D1/P0 + g from the valuation model.' : 'CAPM with rf, beta and E[Rm] from the valuation model (editable above).'}</li>
                         <li>Sensitivity: beta steps of 0.1 and kd steps of 0.5%; D is re-priced at each kd.</li>
                     </ul>
